@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>BTC Volatility Dashboard</title>
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 30px;
+            background-color: #ffffff;
+        }
+
+        h1 {
+            margin-bottom: 20px;
+        }
+
+        .card {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 25px;
+        }
+
+        .big {
+            font-size: 20px;
+            font-weight: bold;
+            margin-bottom: 10px;
+        }
+
+        button {
+            padding: 8px 12px;
+            cursor: pointer;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+
+        th, td {
+            border-bottom: 1px solid #eee;
+            padding: 8px;
+            text-align: left;
+        }
+
+        canvas {
+            margin-top: 10px;
+        }
+    </style>
+</head>
+
+<body>
+
+<h1>BTC Hourly Volatility Forecast</h1>
+
+<div class="card">
+    <div class="big">Latest Prediction</div>
+    <div id="latest">Loading...</div>
+    <button id="runBtn">Run Prediction Now</button>
+</div>
+
+<div class="card">
+    <div class="big">Model Performance (Live)</div>
+    <div id="metrics">Loading metrics...</div>
+</div>
+
+<div class="card">
+    <div class="big">Prediction History</div>
+    <div style="height: 350px;">
+        <canvas id="chart"></canvas>
+    </div>
+</div>
+
+<div class="card">
+    <div class="big">Recent Rows</div>
+    <table>
+        <thead>
+            <tr>
+                <th>Timestamp</th>
+                <th>Predicted</th>
+                <th>Baseline</th>
+                <th>Actual</th>
+            </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+    </table>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function() {
+
+    let chartInstance = null;
+
+    async function fetchJSON(url) {
+        const res = await fetch(url);
+        return await res.json();
+    }
+
+    async function loadMetrics() {
+        const data = await fetchJSON("/api/metrics");
+
+        if(!data.data || !data.data.overall || data.data.overall.count === 0) {
+            document.getElementById("metrics").innerText = "Waiting for actual volatility data...";
+            return;
+        }
+
+        const overall = data.data.overall;
+        const last24 = data.data.last24;
+        const lastHour =  data.data.lastHour;
+
+        function formatBlock(title, m) {
+            if(!m) return "";
+
+            const improvement = m.mae_improvement_pct?.toFixed(2);
+            const color = improvement > 0 ? "green" : "red";
+
+            return `
+                <div style="margin-bottom:10px;">
+                    <b>${title}</b><br>
+                    MAE: ${m.mae.toFixed(6)} |
+                    Baseline: ${m.baseline_mae.toFixed(6)} |
+                    <span style="color:${color}; font-weight:bold;">
+                        ${improvement}%
+                    </span>
+                </div>
+            `;
+        }
+        document.getElementById("metrics").innerHTML = `
+            ${formatBlock("Overall (All Data)", overall)}
+            ${formatBlock("Last 24 Hours", last24)}
+            ${formatBlock("Last Completed Hour", lastHour)}
+        `;
+    }
+
+
+    async function loadLatest() {
+        const data = await fetchJSON("/api/latest");
+
+        if (!data.data) {
+            document.getElementById("latest").innerText = "No data yet.";
+            return;
+        }
+
+        const row = data.data;
+
+        document.getElementById("latest").innerText =
+            "Predicted: " + row.predicted_volatility +
+            " | Baseline: " + row.baseline_volatility +
+            " | Actual: " + (row.actual_volatility ?? "—");
+    }
+
+    async function loadHistory() {
+        const data = await fetchJSON("/api/history?n=100");
+
+        if (!data.data || data.data.length === 0) return;
+
+        const rows = data.data;
+
+        const labels = rows.map(r => r.timestamp);
+        const predictions = rows.map(r => Number(r.predicted_volatility));
+        const baseline = rows.map(r => Number(r.baseline_volatility));
+        const actual = rows.map(r =>
+            r.actual_volatility === null ? null : Number(r.actual_volatility)
+        );
+
+        const ctx = document.getElementById("chart").getContext("2d");
+
+        if (chartInstance) {
+            chartInstance.destroy();
+        }
+
+        chartInstance = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels: labels,
+                datasets: [
+                    {
+                        label: "Predicted",
+                        data: predictions,
+                        borderWidth: 2
+                    },
+                    {
+                        label: "Baseline",
+                        data: baseline,
+                        borderWidth: 2
+                    },
+                    {
+                        label: "Actual",
+                        data: actual,
+                        borderWidth: 2
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false
+            }
+        });
+
+        const tableBody = document.getElementById("tableBody");
+        tableBody.innerHTML = "";
+
+        rows.slice(-20).reverse().forEach(r => {
+            const tr = document.createElement("tr");
+
+            tr.innerHTML =
+                `<td>${r.timestamp}</td>
+                 <td>${r.predicted_volatility}</td>
+                 <td>${r.baseline_volatility}</td>
+                 <td>${r.actual_volatility ?? "—"}</td>`;
+
+            tableBody.appendChild(tr);
+        });
+    }
+
+    async function runPrediction() {
+        await fetchJSON("/api/run_once");
+        await loadLatest();
+        await loadHistory();
+        await loadMetrics();
+    }
+
+    document.getElementById("runBtn").addEventListener("click", runPrediction);
+
+    loadLatest();
+    loadHistory();
+    loadMetrics();
+
+    setInterval(() => {
+        loadLatest();
+        loadHistory();
+        loadMetrics();
+    }, 60000);
+});
+</script>
+
+</body>
+</html>
